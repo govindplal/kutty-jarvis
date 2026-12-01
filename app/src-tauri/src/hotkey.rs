@@ -1,4 +1,4 @@
-//! Global push-to-talk hotkey (Ctrl+Alt+Space).
+//! Global push-to-talk hotkey (Ctrl+T).
 //!
 //! On each real transition the hotkey emits a `push-to-talk` event. When the
 //! key goes down it also captures the screen in the background (ADR 0009) and
@@ -46,17 +46,17 @@ struct ScreenCaptured {
 
 /// Environment variable that overrides the push-to-talk shortcut (ADR 0008).
 pub const SHORTCUT_ENV: &str = "KJ_PUSH_TO_TALK";
-const DEFAULT_LABEL: &str = "Ctrl+Alt+Space";
+const DEFAULT_LABEL: &str = "Ctrl+T";
 
 pub fn push_to_talk_shortcut() -> Shortcut {
-    Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space)
+    Shortcut::new(Some(Modifiers::CONTROL), Code::KeyT)
 }
 
 /// What the UI needs to know about the push-to-talk shortcut.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ShortcutStatus {
-    /// Human-readable shortcut, e.g. `Ctrl+Alt+Space`.
+    /// Human-readable shortcut, e.g. `Ctrl+T`.
     pub label: String,
     /// False when another program already owns the shortcut.
     pub registered: bool,
@@ -285,7 +285,7 @@ mod tests {
         for value in [None, Some(""), Some("   ")] {
             let resolved = resolve_shortcut(value);
             assert_eq!(resolved.shortcut, push_to_talk_shortcut());
-            assert_eq!(resolved.label, "Ctrl+Alt+Space");
+            assert_eq!(resolved.label, "Ctrl+T");
             assert_eq!(resolved.notice, None);
         }
     }
@@ -303,10 +303,10 @@ mod tests {
     fn invalid_override_falls_back_with_a_notice() {
         let resolved = resolve_shortcut(Some("ctrl+alt+banana"));
         assert_eq!(resolved.shortcut, push_to_talk_shortcut());
-        assert_eq!(resolved.label, "Ctrl+Alt+Space");
+        assert_eq!(resolved.label, "Ctrl+T");
         let notice = resolved.notice.expect("notice");
         assert!(notice.contains("ctrl+alt+banana"));
-        assert!(notice.contains("using Ctrl+Alt+Space"));
+        assert!(notice.contains("using Ctrl+T"));
     }
 
     #[test]
@@ -316,7 +316,7 @@ mod tests {
         assert!(!status.registered);
         assert_eq!(
             status.notice.as_deref(),
-            Some("Ctrl+Alt+Space is used by another app; push-to-talk is off")
+            Some("Ctrl+T is used by another app; push-to-talk is off")
         );
 
         let fallback = resolve_shortcut(Some("nonsense"));
