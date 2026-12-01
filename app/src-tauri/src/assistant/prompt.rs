@@ -137,8 +137,9 @@ pub fn parse_reply(raw: &str, is_valid: impl Fn(usize) -> bool) -> ParsedReply {
 
 /// Small models sometimes copy the example format from the system prompt and
 /// open with `The user said: "..." ->`. That echo must not be spoken, so
-/// everything up to the first arrow is dropped. Without an arrow the text is
-/// kept as it is, since it may be a real answer.
+/// everything up to the first arrow right after a closing quote is dropped.
+/// Other arrows (inside the quote, or `File -> Save as` in the answer) are
+/// not cut at; without such an arrow the text is kept as it is.
 fn strip_echoed_question(text: &str) -> &str {
     let lower = text.to_ascii_lowercase();
     if !["the user said:", "user said:"]
@@ -147,8 +148,9 @@ fn strip_echoed_question(text: &str) -> &str {
     {
         return text;
     }
-    text.find("->")
-        .map_or(text, |arrow| text[arrow + 2..].trim_start())
+    text.match_indices("->")
+        .find(|(arrow, _)| text[..*arrow].trim_end().ends_with(['"', '\u{201d}']))
+        .map_or(text, |(arrow, _)| text[arrow + 2..].trim_start())
 }
 
 /// Reads `12`, `#12` or `id 12`; anything else (including `none`) is no id.
@@ -324,6 +326,23 @@ mod tests {
             parse("Go to File -> Save as. [POINT:3]").text,
             "Go to File -> Save as."
         );
+        // An arrow inside the quoted question is not the end of the echo.
+        assert_eq!(
+            parse("User said: \"what does -> mean?\" -> It's an arrow.").text,
+            "It's an arrow."
+        );
+        // No arrow after the quote: keep everything rather than cut the answer.
+        assert_eq!(
+            parse("User said: \"how do I save?\" Go to File -> Save as.").text,
+            "User said: \"how do I save?\" Go to File -> Save as."
+        );
+    }
+
+    #[test]
+    fn a_reply_that_is_only_the_echo_leaves_empty_text() {
+        let parsed = parse("User said: \"Thank you.\" -> [POINT:4]");
+        assert_eq!(parsed.text, "");
+        assert_eq!(parsed.point, Some(4));
     }
 
     fn question(transcript: &str, elements: &str) -> Question {
