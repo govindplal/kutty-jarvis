@@ -224,7 +224,7 @@ fn finish_recording_in_background(app: AppHandle) {
     std::thread::spawn(move || match recorder.finish() {
         Ok(recording) => {
             let question_wav = recording.wav.clone();
-            let has_audio = recording.first_sample_ms.is_some();
+            let problem = recording.problem();
             let payload = RecordingFinished {
                 duration_ms: recording.duration_ms,
                 wav_bytes: recording.wav.len(),
@@ -241,7 +241,7 @@ fn finish_recording_in_background(app: AppHandle) {
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(recording);
             }
             emit(&app, RECORDING_FINISHED_EVENT, payload);
-            assistant::runtime::answer(&app, turn, question_wav, has_audio);
+            assistant::runtime::answer(&app, turn, question_wav, problem);
         }
         Err(message) => emit(&app, RECORDING_FAILED_EVENT, message),
     });

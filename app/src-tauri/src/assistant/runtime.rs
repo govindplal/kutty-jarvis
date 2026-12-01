@@ -164,13 +164,11 @@ fn fail(app: &AppHandle, stage: Stage, message: impl Into<String>) {
 
 /// Key released and the recording is finished: answer it. Blocks, so call it
 /// from a background thread.
-pub fn answer(app: &AppHandle, turn: Turn, wav: Vec<u8>, has_audio: bool) {
-    if !has_audio {
-        fail(
-            app,
-            Stage::Recording,
-            "No audio was recorded; check the microphone",
-        );
+/// `recording_problem` (from `Recording::problem`) stops the turn before any
+/// model sees the audio.
+pub fn answer(app: &AppHandle, turn: Turn, wav: Vec<u8>, recording_problem: Option<String>) {
+    if let Some(problem) = recording_problem {
+        fail(app, Stage::Recording, problem);
         return;
     }
     let (Some(providers), Some(busy)) = (app.try_state::<Providers>(), app.try_state::<Busy>())

@@ -38,7 +38,7 @@ describe("RecordingStatus", () => {
       }),
     );
     expect(screen.getByRole("status").textContent).toBe(
-      'Recorded 1.3 s of 2.0 s held from "Headset (Test)"; first audio after 0.7 s (40 KB, kept in memory only)',
+      'Recorded 1.3 s from "Headset (Test)" (key held 2.0 s); first audio after 0.7 s (40 KB, kept in memory only)',
     );
   });
 

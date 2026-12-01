@@ -16,5 +16,5 @@ const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 export function describeRecording(p: RecordingFinishedPayload): string {
   const startup = p.firstSampleMs === null ? "no audio arrived" : `first audio after ${seconds(p.firstSampleMs)}`;
   const exported = p.debugWavPath ? ` Debug copy: ${p.debugWavPath}` : "";
-  return `Recorded ${seconds(p.durationMs)} of ${seconds(p.heldMs)} held from "${p.microphone}"; ${startup} (${Math.round(p.wavBytes / 1024)} KB, kept in memory only)${exported}`;
+  return `Recorded ${seconds(p.durationMs)} from "${p.microphone}" (key held ${seconds(p.heldMs)}); ${startup} (${Math.round(p.wavBytes / 1024)} KB, kept in memory only)${exported}`;
 }
