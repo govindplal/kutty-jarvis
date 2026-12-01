@@ -1,5 +1,8 @@
 //! Microphone recording for push-to-talk (ADR 0010).
 //!
+//! A connected headset's microphone is preferred over the Windows default
+//! input device (see `pick_headset`).
+//!
 //! The stream is open only between a key press and release. Captured samples
 //! are converted to mono 16 kHz 16-bit WAV in memory, which is the format the
 //! speech model was tested with (finding 0002). Nothing is written to disk,
@@ -35,9 +38,12 @@ pub struct Recording {
     pub ready_ms: u64,
     /// Time from key press until the first audio sample arrived, if any did.
     pub first_sample_ms: Option<u64>,
+    /// Name of the input device that was recorded.
+    pub microphone: String,
 }
 
 struct RawAudio {
+    microphone: String,
     samples: Vec<f32>,
     channels: u16,
     sample_rate: u32,
@@ -53,7 +59,7 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// Opens the default input device and starts capturing. Returns once the
+    /// Opens the preferred input device and starts capturing. Returns once the
     /// stream is running, or with the reason it could not start.
     pub fn start() -> Result<Self, String> {
         let started_at = Instant::now();
@@ -93,8 +99,94 @@ impl Recorder {
             held_ms: since_start(released_at),
             ready_ms: since_start(raw.ready_at),
             first_sample_ms: raw.first_sample_at.map(since_start),
+            microphone: raw.microphone,
         })
     }
+}
+
+/// Words in an input device's name that mark it as a headset. Windows names
+/// Bluetooth headset microphones "Headset (...)" or "... Hands-Free ...".
+const HEADSET_WORDS: [&str; 5] = ["headset", "hands-free", "handsfree", "bluetooth", "airpods"];
+
+fn is_headset(name: &str) -> bool {
+    let name = name.to_lowercase();
+    HEADSET_WORDS.iter().any(|word| name.contains(word))
+}
+
+/// Which of `names` to record instead of the default device: the first
+/// headset, unless the default already is one (the user's own choice among
+/// several headsets then stands). `None` means use the default.
+fn pick_headset(names: &[String], default_name: Option<&str>) -> Option<usize> {
+    if default_name.is_some_and(is_headset) {
+        return None;
+    }
+    names.iter().position(|name| is_headset(name))
+}
+
+fn device_name(device: &cpal::Device) -> String {
+    device
+        .name()
+        .unwrap_or_else(|_| "unnamed microphone".to_string())
+}
+
+/// The input devices to try, best first: a connected headset, then the
+/// default device. Looked up on every call, so a headset that connects while
+/// the app is running is picked up on the next key press.
+fn input_candidates(host: &cpal::Host) -> Vec<cpal::Device> {
+    let default = host.default_input_device();
+    let default_name = default.as_ref().map(device_name);
+    let mut devices: Vec<cpal::Device> = match host.input_devices() {
+        Ok(devices) => devices.collect(),
+        Err(error) => {
+            eprintln!("could not list microphones: {error}");
+            Vec::new()
+        }
+    };
+    let names: Vec<String> = devices.iter().map(device_name).collect();
+    let headset =
+        pick_headset(&names, default_name.as_deref()).map(|index| devices.swap_remove(index));
+    headset.into_iter().chain(default).collect()
+}
+
+struct OpenStream {
+    stream: cpal::Stream,
+    config: cpal::StreamConfig,
+    microphone: String,
+    samples: Arc<Mutex<Vec<f32>>>,
+    first_sample_at: Arc<Mutex<Option<Instant>>>,
+}
+
+/// Opens `device` and starts capturing from it.
+fn open_stream(device: &cpal::Device) -> Result<OpenStream, String> {
+    let supported = device
+        .default_input_config()
+        .map_err(|error| format!("could not read microphone settings: {error}"))?;
+    let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
+    let first_sample_at = Arc::new(Mutex::new(None::<Instant>));
+    let format = supported.sample_format();
+    let config = supported.config();
+    let stream = match format {
+        SampleFormat::F32 => {
+            build_stream::<f32>(device, &config, samples.clone(), first_sample_at.clone())
+        }
+        SampleFormat::I16 => {
+            build_stream::<i16>(device, &config, samples.clone(), first_sample_at.clone())
+        }
+        SampleFormat::U16 => {
+            build_stream::<u16>(device, &config, samples.clone(), first_sample_at.clone())
+        }
+        other => Err(format!("unsupported microphone sample format: {other:?}")),
+    }?;
+    stream
+        .play()
+        .map_err(|error| format!("could not start microphone: {error}"))?;
+    Ok(OpenStream {
+        stream,
+        config,
+        microphone: device_name(device),
+        samples,
+        first_sample_at,
+    })
 }
 
 fn capture_until_stopped(
@@ -102,46 +194,24 @@ fn capture_until_stopped(
     ready_tx: Sender<Result<(), String>>,
 ) -> Result<RawAudio, String> {
     let host = cpal::default_host();
-    let device = match host.default_input_device() {
-        Some(device) => device,
-        None => {
-            let message = "no microphone found".to_string();
-            let _ = ready_tx.send(Err(message.clone()));
-            return Err(message);
+    // A headset that cannot be opened must not block the question: the next
+    // candidate is tried, and the window shows which microphone was used.
+    let mut opened = Err("no microphone found".to_string());
+    for device in input_candidates(&host) {
+        opened = open_stream(&device);
+        match &opened {
+            Ok(_) => break,
+            Err(message) => eprintln!("{}: {message}", device_name(&device)),
         }
-    };
-    let supported = match device.default_input_config() {
-        Ok(config) => config,
-        Err(error) => {
-            let message = format!("could not read microphone settings: {error}");
-            let _ = ready_tx.send(Err(message.clone()));
-            return Err(message);
-        }
-    };
-
-    let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
-    let first_sample_at = Arc::new(Mutex::new(None::<Instant>));
-    let format = supported.sample_format();
-    let config = supported.config();
-    let stream = match format {
-        SampleFormat::F32 => {
-            build_stream::<f32>(&device, &config, samples.clone(), first_sample_at.clone())
-        }
-        SampleFormat::I16 => {
-            build_stream::<i16>(&device, &config, samples.clone(), first_sample_at.clone())
-        }
-        SampleFormat::U16 => {
-            build_stream::<u16>(&device, &config, samples.clone(), first_sample_at.clone())
-        }
-        other => Err(format!("unsupported microphone sample format: {other:?}")),
-    };
-    let stream = match stream.and_then(|stream| {
-        stream
-            .play()
-            .map(|_| stream)
-            .map_err(|error| format!("could not start microphone: {error}"))
-    }) {
-        Ok(stream) => stream,
+    }
+    let OpenStream {
+        stream,
+        config,
+        microphone,
+        samples,
+        first_sample_at,
+    } = match opened {
+        Ok(opened) => opened,
         Err(message) => {
             let _ = ready_tx.send(Err(message.clone()));
             return Err(message);
@@ -160,6 +230,7 @@ fn capture_until_stopped(
         .unwrap_or_default();
     let first_sample_at = first_sample_at.lock().ok().and_then(|guard| *guard);
     Ok(RawAudio {
+        microphone,
         samples,
         channels: config.channels,
         sample_rate: config.sample_rate.0,
@@ -198,12 +269,12 @@ where
         .map_err(|error| format!("could not open microphone: {error}"))
 }
 
-/// Looks up the default microphone and its settings without opening a stream,
+/// Looks up the microphone to record and its settings without opening a stream,
 /// so the audio subsystem is initialised before the first key press. The
 /// microphone itself is not opened (ADR 0010).
 pub fn warm_up() {
     let host = cpal::default_host();
-    if let Some(device) = host.default_input_device() {
+    if let Some(device) = input_candidates(&host).first() {
         let _ = device.default_input_config();
     }
 }
@@ -318,6 +389,40 @@ mod tests {
     #[test]
     fn release_builds_never_export_audio() {
         assert_eq!(export_debug_wav(&[0, 1, 2]), None);
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn a_headset_is_preferred_over_the_laptop_microphone() {
+        for headset in [
+            "Headset (WH-1000XM4 Hands-Free AG Audio)",
+            "Headset (Buds Pro)",
+            "Microphone (AirPods)",
+            "Bluetooth Mic",
+        ] {
+            let devices = names(&["Microphone Array (Realtek(R) Audio)", headset]);
+            assert_eq!(
+                pick_headset(&devices, Some(&devices[0])),
+                Some(1),
+                "{headset}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_headset_the_default_is_used() {
+        let devices = names(&["Microphone Array (Realtek(R) Audio)", "Stereo Mix"]);
+        assert_eq!(pick_headset(&devices, Some(&devices[0])), None);
+        assert_eq!(pick_headset(&[], None), None);
+    }
+
+    #[test]
+    fn a_default_headset_is_kept_even_if_another_comes_first() {
+        let devices = names(&["Headset (Old)", "Headset (Chosen)"]);
+        assert_eq!(pick_headset(&devices, Some(&devices[1])), None);
     }
 
     #[test]

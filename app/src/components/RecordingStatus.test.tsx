@@ -27,11 +27,18 @@ describe("RecordingStatus", () => {
     await act(async () => {});
     act(() =>
       handlers.get(RECORDING_FINISHED_EVENT)?.({
-        payload: { durationMs: 1300, wavBytes: 40960, heldMs: 2000, readyMs: 150, firstSampleMs: 700 },
+        payload: {
+          durationMs: 1300,
+          wavBytes: 40960,
+          heldMs: 2000,
+          readyMs: 150,
+          firstSampleMs: 700,
+          microphone: "Headset (Test)",
+        },
       }),
     );
     expect(screen.getByRole("status").textContent).toBe(
-      "Recorded 1.3 s of 2.0 s held; first audio after 0.7 s (40 KB, kept in memory only)",
+      'Recorded 1.3 s of 2.0 s held from "Headset (Test)"; first audio after 0.7 s (40 KB, kept in memory only)',
     );
   });
 
