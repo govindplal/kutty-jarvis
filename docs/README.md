@@ -29,7 +29,7 @@ Everything we learn and decide is written down here. The goal is that a new cont
 - [0005 UI Automation first for pointing](adr/0005-ui-automation-first-pointing.md)
 - [0006 Conventional commits and trunk-based flow](adr/0006-conventional-commits-and-trunk-based-flow.md)
 - [0007 Speech stack: LFM3-Audio recognition, Piper speech output](adr/0007-speech-stack.md) (proposed)
-- [0008 Tray app with a Ctrl+Alt+Space push-to-talk hotkey](adr/0008-tray-app-and-push-to-talk-hotkey.md)
+- [0008 Tray app with a Ctrl+Alt+Space push-to-talk hotkey](adr/0008-tray-app-and-push-to-talk-hotkey.md) (default is now Ctrl+T, see the 2026-12-01 update)
 - [0009 Capture the screen only on hotkey press, in memory only](adr/0009-capture-screen-on-hotkey-only.md)
 - [0010 Record the microphone only while the key is held](adr/0010-record-microphone-only-while-key-held.md)
 - [0011 Rebase-merge instead of squash](adr/0011-rebase-merge-instead-of-squash.md)
