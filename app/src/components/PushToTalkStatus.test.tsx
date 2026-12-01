@@ -24,7 +24,7 @@ afterEach(() => {
 describe("PushToTalkStatus", () => {
   it("shows the hotkey hint while idle", () => {
     render(<PushToTalkStatus />);
-    expect(screen.getByRole("status").textContent).toBe("Hold Ctrl+Alt+Space to talk");
+    expect(screen.getByRole("status").textContent).toBe("Hold Ctrl+T to talk");
   });
 
   it("switches to listening and back when the hotkey events arrive", async () => {
@@ -35,7 +35,7 @@ describe("PushToTalkStatus", () => {
     expect(screen.getByRole("status").textContent).toBe("Listening…");
 
     act(() => handlers.get(PUSH_TO_TALK_EVENT)?.({ payload: "idle" }));
-    expect(screen.getByRole("status").textContent).toBe("Hold Ctrl+Alt+Space to talk");
+    expect(screen.getByRole("status").textContent).toBe("Hold Ctrl+T to talk");
   });
 
   it("shows the configured shortcut", async () => {
@@ -45,16 +45,16 @@ describe("PushToTalkStatus", () => {
   });
 
   it("explains a fallback from an invalid shortcut", async () => {
-    const notice = 'KJ_PUSH_TO_TALK="x" is not a valid shortcut; using Ctrl+Alt+Space';
-    invoke.mockResolvedValue({ label: "Ctrl+Alt+Space", registered: true, notice });
+    const notice = 'KJ_PUSH_TO_TALK="x" is not a valid shortcut; using Ctrl+T';
+    invoke.mockResolvedValue({ label: "Ctrl+T", registered: true, notice });
     render(<PushToTalkStatus />);
     expect((await screen.findByRole("alert")).textContent).toBe(notice);
-    expect(screen.getByRole("status").textContent).toBe("Hold Ctrl+Alt+Space to talk");
+    expect(screen.getByRole("status").textContent).toBe("Hold Ctrl+T to talk");
   });
 
   it("shows the conflict message when the shortcut is taken", async () => {
-    const notice = "Ctrl+Alt+Space is used by another app; push-to-talk is off";
-    invoke.mockResolvedValue({ label: "Ctrl+Alt+Space", registered: false, notice });
+    const notice = "Ctrl+T is used by another app; push-to-talk is off";
+    invoke.mockResolvedValue({ label: "Ctrl+T", registered: false, notice });
     render(<PushToTalkStatus />);
     expect((await screen.findByRole("alert")).textContent).toBe(notice);
     expect(screen.queryByRole("status")).toBeNull();

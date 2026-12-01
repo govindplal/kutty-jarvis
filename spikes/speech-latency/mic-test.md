@@ -26,7 +26,7 @@ You need three terminals or one terminal used in turn. Close other heavy apps fi
    npm run tauri dev
    ```
    Wait for the window. A tray icon appears.
-2. For sentence N: hold **Ctrl+Alt+Space**, say the sentence, release. The window shows `Recorded ... Debug copy: <path>`. The file is `%TEMP%/kutty-jarvis/last-recording.wav` and is overwritten by the next recording, so do step 3 before recording the next sentence.
+2. For sentence N: hold **Ctrl+T**, say the sentence, release. The window shows `Recorded ... Debug copy: <path>`. The file is `%TEMP%/kutty-jarvis/last-recording.wav` and is overwritten by the next recording, so do step 3 before recording the next sentence.
 3. Run the script with the exact sentence as reference (from the repo root, quotes included):
    ```
    node spikes/speech-latency/transcribe-wav.mjs --ref "What does this button do?"

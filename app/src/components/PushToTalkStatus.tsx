@@ -8,7 +8,7 @@ export type PushToTalkState = "idle" | "listening";
 /** Mirrors `ShortcutStatus` in app/src-tauri/src/hotkey.rs. */
 export type ShortcutStatus = { label: string; registered: boolean; notice: string | null };
 
-const DEFAULT_STATUS: ShortcutStatus = { label: "Ctrl+Alt+Space", registered: true, notice: null };
+const DEFAULT_STATUS: ShortcutStatus = { label: "Ctrl+T", registered: true, notice: null };
 
 /** Shows whether the push-to-talk hotkey is held, or why it is unavailable. Driven by the Rust hotkey module. */
 export function PushToTalkStatus() {

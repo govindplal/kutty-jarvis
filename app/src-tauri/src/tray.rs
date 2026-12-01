@@ -16,7 +16,7 @@ pub fn create(app: &App) -> tauri::Result<()> {
     let menu = Menu::with_items(app, &[&show, &quit])?;
 
     let mut builder = TrayIconBuilder::with_id("main")
-        .tooltip("kutty-jarvis: hold Ctrl+Alt+Space to talk")
+        .tooltip("kutty-jarvis: hold Ctrl+T to talk")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             MENU_SHOW => show_main_window(app),

@@ -32,3 +32,9 @@ The buddy should be one keypress away from any app, without a window in the way.
 - **Problem.** If another program already owned Ctrl+Alt+Space, registering it failed and the app panicked at start-up with "HotKey already registered". The most likely holder on the owner's machine is the Claude desktop app (its quick-entry shortcut); this is a suspicion, not confirmed. Many target users will run Claude desktop too.
 - **Change.** A registration failure is now logged, the app stays in the tray, the window shows "Ctrl+Alt+Space is used by another app; push-to-talk is off" and the tray tooltip says the same.
 - **Override.** The environment variable `KJ_PUSH_TO_TALK` (for example `ctrl+alt+k`) replaces the default, parsed with the plugin's own shortcut parser. An invalid value is reported in the window and the default is used. The default key is unchanged; there is still no settings UI.
+
+## Update 2026-12-01: default is now Ctrl+T
+
+- **Change.** At the owner's request the default push-to-talk is **Ctrl+T**. The Claude desktop app on the owner's machine uses Ctrl+Alt+Space (owner's report).
+- **Cost.** The shortcut is global, and Ctrl+T is "new tab" in browsers and many editors and terminals. While the app runs, expect those apps not to receive it. `KJ_PUSH_TO_TALK` still overrides the default; revisit this default before other people use the app.
+- This replaces the default named in the Decision above; the rest stands.
