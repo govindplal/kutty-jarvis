@@ -130,9 +130,25 @@ pub fn parse_reply(raw: &str, is_valid: impl Fn(usize) -> bool) -> ParsedReply {
     });
 
     ParsedReply {
-        text: tidy(&text),
+        text: strip_echoed_question(&tidy(&text)).to_string(),
         point,
     }
+}
+
+/// Small models sometimes copy the example format from the system prompt and
+/// open with `The user said: "..." ->`. That echo must not be spoken, so
+/// everything up to the first arrow is dropped. Without an arrow the text is
+/// kept as it is, since it may be a real answer.
+fn strip_echoed_question(text: &str) -> &str {
+    let lower = text.to_ascii_lowercase();
+    if !["the user said:", "user said:"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
+        return text;
+    }
+    text.find("->")
+        .map_or(text, |arrow| text[arrow + 2..].trim_start())
 }
 
 /// Reads `12`, `#12` or `id 12`; anything else (including `none`) is no id.
@@ -279,6 +295,35 @@ mod tests {
         let parsed = parse("[POINT:3]");
         assert_eq!(parsed.text, "");
         assert_eq!(parsed.point, Some(3));
+    }
+
+    #[test]
+    fn an_echoed_question_is_not_spoken() {
+        // Seen on the owner's laptop with LFM2.5-VL-1.6B on 2026-12-01.
+        let parsed = parse(
+            "The user said: \"Thank you.\" -> The \"Thank you.\" text is in the bottom right corner of the screen. [POINT:4]",
+        );
+        assert_eq!(
+            parsed.text,
+            "The \"Thank you.\" text is in the bottom right corner of the screen."
+        );
+        assert_eq!(parsed.point, Some(4));
+
+        let parsed = parse("User said: \"where is save?\" -> The Save button is up top. [POINT:2]");
+        assert_eq!(parsed.text, "The Save button is up top.");
+        assert_eq!(parsed.point, Some(2));
+    }
+
+    #[test]
+    fn only_a_leading_echo_with_an_arrow_is_removed() {
+        assert_eq!(
+            parse("The user said: hello, and I said hi back.").text,
+            "The user said: hello, and I said hi back."
+        );
+        assert_eq!(
+            parse("Go to File -> Save as. [POINT:3]").text,
+            "Go to File -> Save as."
+        );
     }
 
     fn question(transcript: &str, elements: &str) -> Question {
