@@ -36,7 +36,8 @@ pub struct Recording {
     pub wav: Vec<u8>,
     /// Time from key press to key release.
     pub held_ms: u64,
-    /// Time from key press until the stream reported it was running.
+    /// Time from key press until the first stream's start was requested
+    /// (a later fallback stream does not change it).
     pub ready_ms: u64,
     /// Time from key press until the first audio sample arrived, if any did.
     pub first_sample_ms: Option<u64>,
@@ -45,15 +46,22 @@ pub struct Recording {
     /// True when samples arrived but all were (near) digital silence, as from
     /// a muted headset or a dead Bluetooth link.
     pub silent: bool,
+    /// Microphones that failed during this recording, as `"<name>: <reason>"`.
+    pub failures: Vec<String>,
 }
 
 impl Recording {
-    /// Why this recording cannot be answered, naming the microphone; `None`
-    /// when it holds sound.
+    /// Why this recording cannot be answered, naming the microphone and any
+    /// that failed; `None` when it holds sound.
     pub fn problem(&self) -> Option<String> {
         if self.first_sample_ms.is_none() {
+            let failed = if self.failures.is_empty() {
+                String::new()
+            } else {
+                format!(" (failed: {})", self.failures.join("; "))
+            };
             Some(format!(
-                "No audio arrived from \"{}\"; check that it is connected and unmuted",
+                "No audio arrived from \"{}\"; check that it is connected and unmuted{failed}",
                 self.microphone
             ))
         } else if self.silent {
@@ -67,8 +75,9 @@ impl Recording {
     }
 }
 
-/// Peak below this (about -80 dBFS) counts as digital silence. Far below
-/// quiet speech or room noise on a working microphone.
+/// Peak below this (about -80 dBFS) counts as digital silence. Expected to
+/// be far below quiet speech or room noise on a working microphone (not
+/// measured; heavy noise suppression could in theory go lower).
 const SILENCE_PEAK: f32 = 1e-4;
 
 pub fn is_silent(samples: &[f32]) -> bool {
@@ -78,13 +87,26 @@ pub fn is_silent(samples: &[f32]) -> bool {
 /// What the capture thread waits for: key release, or a stream error
 /// reported by cpal's error callback (tagged with the stream's number, so a
 /// late error from a replaced stream is ignored).
+#[derive(Debug, PartialEq)]
 enum Signal {
     Stop,
     StreamFailed(u32, String),
 }
 
+/// Sends `Stop` when dropped, so a `Recorder` dropped without `finish` still
+/// closes the microphone (ADR 0010). The capture thread holds its own sender
+/// for stream errors, so the channel never disconnects on its own.
+struct StopOnDrop(Sender<Signal>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(Signal::Stop);
+    }
+}
+
 struct RawAudio {
     microphone: String,
+    failures: Vec<String>,
     samples: Vec<f32>,
     channels: u16,
     sample_rate: u32,
@@ -92,16 +114,16 @@ struct RawAudio {
     first_sample_at: Option<Instant>,
 }
 
-/// Owns the microphone thread. Dropping the stream stops capture.
+/// Owns the microphone thread. Finishing or dropping it stops capture.
 pub struct Recorder {
-    stop: Sender<Signal>,
+    stop: StopOnDrop,
     handle: JoinHandle<Result<RawAudio, String>>,
     started_at: Instant,
 }
 
 impl Recorder {
-    /// Opens the preferred input device and starts capturing. Returns once the
-    /// stream is running, or with the reason it could not start.
+    /// Opens the preferred input device and starts capturing. Returns once a
+    /// stream's start has been requested, or with the reason none could open.
     pub fn start() -> Result<Self, String> {
         let started_at = Instant::now();
         let (stop, signals) = mpsc::channel::<Signal>();
@@ -110,7 +132,7 @@ impl Recorder {
         let handle = thread::spawn(move || capture_until_stopped(errors_to, signals, ready_tx));
         match ready_rx.recv() {
             Ok(Ok(())) => Ok(Self {
-                stop,
+                stop: StopOnDrop(stop),
                 handle,
                 started_at,
             }),
@@ -125,9 +147,13 @@ impl Recorder {
     /// Stops capturing and returns the recording as 16 kHz mono WAV.
     pub fn finish(self) -> Result<Recording, String> {
         let released_at = Instant::now();
-        let _ = self.stop.send(Signal::Stop);
-        let raw = self
-            .handle
+        let Self {
+            stop,
+            handle,
+            started_at,
+        } = self;
+        drop(stop); // sends Stop
+        let raw = handle
             .join()
             .map_err(|_| "microphone thread panicked".to_string())??;
         let mono = downmix_to_mono(&raw.samples, raw.channels);
@@ -135,7 +161,7 @@ impl Recorder {
         let silent = !resampled.is_empty() && is_silent(&resampled);
         let duration_ms = (resampled.len() as u64 * 1000) / u64::from(TARGET_SAMPLE_RATE);
         let wav = encode_wav_16k_mono(&to_pcm16(&resampled))?;
-        let since_start = |at: Instant| at.duration_since(self.started_at).as_millis() as u64;
+        let since_start = |at: Instant| at.duration_since(started_at).as_millis() as u64;
         Ok(Recording {
             duration_ms,
             wav,
@@ -144,6 +170,7 @@ impl Recorder {
             first_sample_ms: raw.first_sample_at.map(since_start),
             microphone: raw.microphone,
             silent,
+            failures: raw.failures,
         })
     }
 }
@@ -250,12 +277,60 @@ struct OpenStream {
     first_sample_at: Arc<Mutex<Option<Instant>>>,
 }
 
-impl OpenStream {
+/// What the signal loop needs from a running stream (a trait so the loop can
+/// be tested without audio hardware).
+trait LiveStream {
+    fn id(&self) -> u32;
+    fn name(&self) -> &str;
+    fn has_samples(&self) -> bool;
+}
+
+impl LiveStream for OpenStream {
+    fn id(&self) -> u32 {
+        self.id
+    }
+
+    fn name(&self) -> &str {
+        &self.microphone
+    }
+
     fn has_samples(&self) -> bool {
         self.first_sample_at
             .lock()
             .map(|first| first.is_some())
             .unwrap_or(false)
+    }
+}
+
+/// Runs until the hotkey is released and returns the stream recorded last.
+/// A stream that fails before any audio arrived (e.g. a Bluetooth link that
+/// cannot start) is replaced by `open_next`; replacing drops, and so closes,
+/// the old one. A failure after audio arrived ends capture there, keeping
+/// what was recorded, even if the key is still held. Errors from replaced
+/// streams are ignored by id. Failures are added to `failures`.
+fn run_until_stopped<S: LiveStream>(
+    signals: &Receiver<Signal>,
+    mut current: S,
+    mut open_next: impl FnMut(&mut Vec<String>) -> Option<S>,
+    failures: &mut Vec<String>,
+) -> S {
+    loop {
+        match signals.recv() {
+            Ok(Signal::Stop) | Err(_) => return current,
+            Ok(Signal::StreamFailed(id, _)) if id != current.id() => {}
+            Ok(Signal::StreamFailed(_, message)) => {
+                let line = format!("{}: {message}", current.name());
+                eprintln!("microphone stream error: {line}");
+                failures.push(line);
+                if current.has_samples() {
+                    return current;
+                }
+                match open_next(failures) {
+                    Some(next) => current = next,
+                    None => return current,
+                }
+            }
+        }
     }
 }
 
@@ -302,54 +377,31 @@ fn capture_until_stopped(
 ) -> Result<RawAudio, String> {
     let host = cpal::default_host();
     let mut candidates = input_candidates(&host).into_iter();
-    let mut errors = Vec::new();
+    let mut failures = Vec::new();
     let mut next_id = 0_u32;
-    let mut open_next = |candidates: &mut std::vec::IntoIter<cpal::Device>,
-                         errors: &mut Vec<String>| {
+    let mut open_next = |failures: &mut Vec<String>| {
         open_first(
-            candidates,
+            &mut candidates,
             device_name,
             |device| {
                 next_id += 1;
                 open_stream(device, next_id, &errors_to)
             },
-            errors,
+            failures,
         )
     };
 
     // A headset that cannot be opened must not block the question: the next
     // candidate is tried, and the window shows which microphone was used.
-    let Some(mut current) = open_next(&mut candidates, &mut errors) else {
-        let message = failure_message(&errors);
+    let Some(first) = open_next(&mut failures) else {
+        let message = failure_message(&failures);
         let _ = ready_tx.send(Err(message.clone()));
         return Err(message);
     };
     let ready_at = Instant::now();
     let _ = ready_tx.send(Ok(()));
 
-    // Until the hotkey is released. A stream that fails before any audio
-    // arrived (e.g. a Bluetooth link that cannot start) is replaced by the
-    // next candidate; after audio arrived, what was recorded is kept.
-    loop {
-        match signals.recv() {
-            Ok(Signal::Stop) | Err(_) => break,
-            Ok(Signal::StreamFailed(id, _)) if id != current.id => {}
-            Ok(Signal::StreamFailed(_, message)) => {
-                eprintln!(
-                    "microphone stream error ({}): {message}",
-                    current.microphone
-                );
-                if current.has_samples() {
-                    break;
-                }
-                errors.push(format!("{}: {message}", current.microphone));
-                match open_next(&mut candidates, &mut errors) {
-                    Some(next) => current = next,
-                    None => break,
-                }
-            }
-        }
-    }
+    let current = run_until_stopped(&signals, first, open_next, &mut failures);
     let OpenStream {
         stream,
         config,
@@ -368,6 +420,7 @@ fn capture_until_stopped(
     let first_sample_at = first_sample_at.lock().ok().and_then(|guard| *guard);
     Ok(RawAudio {
         microphone,
+        failures,
         samples,
         channels: config.channels,
         sample_rate: config.sample_rate.0,
@@ -638,6 +691,7 @@ mod tests {
             first_sample_ms,
             microphone: "Headset (Test)".into(),
             silent,
+            failures: Vec::new(),
         }
     }
 
@@ -649,10 +703,123 @@ mod tests {
             none.starts_with("No audio arrived from \"Headset (Test)\""),
             "{none}"
         );
+        assert!(!none.contains("failed:"), "{none}");
         let silent = recording(Some(100), true).problem().unwrap();
         assert!(
             silent.starts_with("No sound from \"Headset (Test)\""),
             "{silent}"
+        );
+    }
+
+    #[test]
+    fn no_audio_lists_the_microphones_that_failed() {
+        let mut failed = recording(None, false);
+        failed.failures = vec!["Headset: start failed".into(), "Laptop: busy".into()];
+        let problem = failed.problem().unwrap();
+        assert!(
+            problem.ends_with("(failed: Headset: start failed; Laptop: busy)"),
+            "{problem}"
+        );
+    }
+
+    #[test]
+    fn dropping_the_stopper_sends_stop() {
+        let (tx, rx) = mpsc::channel();
+        drop(StopOnDrop(tx));
+        assert_eq!(rx.recv(), Ok(Signal::Stop));
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct FakeStream {
+        id: u32,
+        name: &'static str,
+        has_samples: bool,
+    }
+
+    impl LiveStream for FakeStream {
+        fn id(&self) -> u32 {
+            self.id
+        }
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn has_samples(&self) -> bool {
+            self.has_samples
+        }
+    }
+
+    fn fake(id: u32, name: &'static str, has_samples: bool) -> FakeStream {
+        FakeStream {
+            id,
+            name,
+            has_samples,
+        }
+    }
+
+    /// Runs the loop over `signals` with `spare` as the next candidates.
+    fn run(
+        signals: Vec<Signal>,
+        first: FakeStream,
+        spare: Vec<FakeStream>,
+    ) -> (FakeStream, Vec<String>) {
+        let (tx, rx) = mpsc::channel();
+        for signal in signals {
+            tx.send(signal).unwrap();
+        }
+        let mut spare = spare.into_iter();
+        let mut failures = Vec::new();
+        let last = run_until_stopped(&rx, first, |_| spare.next(), &mut failures);
+        (last, failures)
+    }
+
+    #[test]
+    fn a_stream_failing_before_audio_is_replaced() {
+        let (last, failures) = run(
+            vec![Signal::StreamFailed(1, "start failed".into()), Signal::Stop],
+            fake(1, "Headset", false),
+            vec![fake(2, "Laptop", true)],
+        );
+        assert_eq!(last, fake(2, "Laptop", true));
+        assert_eq!(failures, vec!["Headset: start failed"]);
+    }
+
+    #[test]
+    fn an_error_from_a_replaced_stream_is_ignored() {
+        let (last, failures) = run(
+            vec![Signal::StreamFailed(7, "old".into()), Signal::Stop],
+            fake(1, "Headset", false),
+            vec![fake(2, "Laptop", true)],
+        );
+        assert_eq!(last.id, 1);
+        assert!(failures.is_empty());
+    }
+
+    #[test]
+    fn a_failure_after_audio_keeps_the_recording() {
+        // No Stop queued: the loop must end on its own.
+        let (last, failures) = run(
+            vec![Signal::StreamFailed(1, "disconnected".into())],
+            fake(1, "Headset", true),
+            vec![fake(2, "Laptop", true)],
+        );
+        assert_eq!(last.id, 1);
+        assert_eq!(failures, vec!["Headset: disconnected"]);
+    }
+
+    #[test]
+    fn running_out_of_microphones_ends_with_the_last_one() {
+        let (last, failures) = run(
+            vec![
+                Signal::StreamFailed(1, "start failed".into()),
+                Signal::StreamFailed(2, "start failed".into()),
+            ],
+            fake(1, "Headset", false),
+            vec![fake(2, "Laptop", false)],
+        );
+        assert_eq!(last.id, 2);
+        assert_eq!(
+            failures,
+            vec!["Headset: start failed", "Laptop: start failed"]
         );
     }
 
