@@ -21,7 +21,7 @@ Written before measuring: WER on real microphone audio will be higher than the s
 
 ## Method
 
-Protocol in [`mic-test.md`](../../spikes/speech-latency/mic-test.md): eight sentences, one hold of Ctrl+Alt+Space each, transcribe each recording right after it is made. Record the room and microphone used.
+Protocol in [`mic-test.md`](../../spikes/speech-latency/mic-test.md): eight sentences, one hold of Ctrl+T each, transcribe each recording right after it is made. Record the room and microphone used.
 
 ## Results
 
